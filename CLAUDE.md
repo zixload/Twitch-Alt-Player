@@ -162,6 +162,11 @@ variant (Twitch's own frame rate differs between qualities).
     (`m_Twitch.claimBonusChest`); `autoclaim.js` only covers twitch.tv pages. Pages after the first of
     a video list, and the claim itself, need the integrity token.
 12. **UI text goes through `_locales/*/messages.json`** and `data-i18n` attributes, never hard-coded.
+13. **Twitch stitches ads into backup streams too.** `BACKUP_STREAMS` in `modules/playlist.js` lists
+    the player type / platform pairs tried in order during a break; the first whose list does not end
+    with an ad wins and stays first for the next break. Backup tokens are requested anonymously
+    (signed in, every backup carried the preroll). Ad segments keep `bAd` and are never queued: with
+    no clean backup the picture freezes rather than showing the ad.
 
 ---
 
@@ -169,9 +174,6 @@ variant (Twitch's own frame rate differs between qualities).
 
 Comments are in English in some modules and French in others; that is accepted as it is.
 
-- **The ad-free fallback stream** (`ListUpdatesWithoutAds` in `modules/playlist.js`) still has the
-  shape of an investigation: it clears the ad flag on every segment it receives, and writes a
-  `console.error` when it fails.
 - **`LoadSegment` in `modules/downloader.js`** tests `pReason.sReason` for 404/410 on a plain string,
   so that branch never runs. Kept as it behaves; fixing it changes what happens to a vanished segment.
 - **`QuartileNumber`** in the ad log line has never been filled and prints `undefined`.

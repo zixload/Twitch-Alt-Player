@@ -102,6 +102,8 @@ class Rejet {
 
 const EPOCH = 1.7e12;
 const CHAINE = 'chaine';
+// Le flux de secours que m_Playlist choisit ; ici un candidat qui n'est pas celui du web.
+const SECOURS = { sPlayerType: 'site', sPlatform: 'ps4' };
 const ID_CHAINE = '42';
 
 function charger({ nHasard = 0.5 } = {}) {
@@ -364,7 +366,7 @@ await cas(async () => {
 	t.fEcouteurCookies({ removed: true, cause: 'overwrite', cookie: cookieSpectateur('8', 'autre', 'tok2') });
 	ok(t.asMessages.length === 0, 'un retrait pour ecrasement est ignore : l ecriture qui suit compte');
 	t.fEcouteurCookies({ removed: false, cause: 'explicit', cookie: cookieAppareil('appareil-2') });
-	await t.T.GetAbsoluteVariantListUrl(null, false, true);
+	await t.T.GetAbsoluteVariantListUrl(null, false, true, SECOURS);
 	ok(t.requetes('broadcast token 1')[0].oHeaders['X-Device-ID'] === 'appareil-1',
 		'l identifiant d appareil n est lu qu au demarrage');
 	t.fEcouteurCookies({ removed: false, cause: 'explicit', cookie: cookieSpectateur('8', 'autre', 'tok2') });
@@ -529,11 +531,17 @@ await cas(async () => {
 await cas(async () => {
 	const t = charger();
 	await preparer(t);
-	const oUrl = new URL(await t.T.GetAbsoluteVariantListUrl(null, true, true));
+	const oUrl = new URL(await t.T.GetAbsoluteVariantListUrl(null, true, true, SECOURS));
 	const oRequete = t.requetes('broadcast token 1')[0];
-	ok(oRequete.oVariables.playerType === 'picture-by-picture' && oRequete.oVariables.disableHTTPS === true,
-		'le flux sans pub est demande sous un autre type de lecteur');
+	ok(oRequete.oVariables.playerType === 'site' && oRequete.oVariables.platform === 'ps4' && oRequete.oVariables.disableHTTPS === true,
+		'le flux sans pub est demande sous le type de lecteur et la plateforme du flux de secours');
 	ok(oUrl.protocol === 'http:' && !oUrl.searchParams.has('play_session_id'), 'en http sur demande, sans identifiant de session');
+	ok(oUrl.searchParams.get('player_type') === 'site' && oUrl.searchParams.get('platform') === 'web',
+		'usher recoit le meme type de lecteur, sur la plateforme web');
+	const oPrincipale = new URL(await t.T.GetAbsoluteVariantListUrl(null, false, false));
+	const oRequete0 = t.requetes('broadcast token 0')[0];
+	ok(oRequete0.oVariables.playerType === 'site' && oRequete0.oVariables.platform === 'web' && !oPrincipale.searchParams.has('player_type'),
+		'le flux principal reste celui du lecteur web');
 });
 await cas(async () => {
 	const t = charger();
@@ -541,8 +549,8 @@ await cas(async () => {
 	const sPremiere = await t.T.GetAbsoluteVariantListUrl(null, false, false);
 	ok(t.requetes('broadcast token 0').length === 1 && sPremiere === await t.T.GetAbsoluteVariantListUrl(null, false, false),
 		'l adresse principale est gardee : pas de nouvelle demande');
-	await t.T.GetAbsoluteVariantListUrl(null, false, true);
-	await t.T.GetAbsoluteVariantListUrl(null, false, true);
+	await t.T.GetAbsoluteVariantListUrl(null, false, true, SECOURS);
+	await t.T.GetAbsoluteVariantListUrl(null, false, true, SECOURS);
 	ok(t.requetes('broadcast token 1').length === 2, 'celle du flux sans pub n est jamais gardee');
 	await t.avancer(15 * 60 * 1000 - 1);
 	await t.T.GetAbsoluteVariantListUrl(null, false, false);
@@ -557,7 +565,7 @@ await cas(async () => {
 	const oRequete = t.requetes('channel metadata')[0];
 	ok(oRequete && oRequete.oVariables.login === CHAINE && oRequete.oVariables.skip === false,
 		'le premier jeton donne l identifiant de chaine et lance les metadonnees de chaine');
-	await t.T.GetAbsoluteVariantListUrl(null, false, true);
+	await t.T.GetAbsoluteVariantListUrl(null, false, true, SECOURS);
 	await t.avancer(0);
 	ok(t.requetes('channel metadata').length === 1, 'une seule fois');
 });

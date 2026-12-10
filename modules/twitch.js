@@ -493,7 +493,15 @@ const m_Twitch = (() => {
 
   // --- The stream address ---
 
-  function GetAbsoluteVariantListUrl(oPromiseCancellation, bWithoutHttps, bWithoutAds) {
+  /*
+    oBackup -- { sPlayerType, sPlatform } -- names the backup stream to ask for when bWithoutAds is
+    true; m_Playlist chooses it. Twitch now stitches ads into some backup streams too, and which
+    ones changes, so the choice is not made here.
+  */
+  function GetAbsoluteVariantListUrl(oPromiseCancellation, bWithoutHttps, bWithoutAds, oBackup) {
+    Check(!bWithoutAds || (IsNonEmptyString(oBackup.sPlayerType) && IsNonEmptyString(oBackup.sPlatform)));
+    const sPlayerType = bWithoutAds ? oBackup.sPlayerType : "site";
+    const sPlatform = bWithoutAds ? oBackup.sPlatform : "web";
     if (!bWithoutAds) {
       const nLeft = _nStreamUrlExpiresAfter - performance.now();
       if (nLeft > 0) {
@@ -506,6 +514,7 @@ const m_Twitch = (() => {
       `query(
         $login: String!
         $playerType: String!
+        $platform: String!
         $disableHTTPS: Boolean!
       ) {
         streamPlaybackAccessToken(
@@ -513,7 +522,7 @@ const m_Twitch = (() => {
           params: {
             disableHTTPS: $disableHTTPS
             playerType: $playerType
-            platform: "web"
+            platform: $platform
             playerBackend: "mediaplayer"
           }
         ) {
@@ -523,11 +532,15 @@ const m_Twitch = (() => {
       }`,
       {
         login: _sChannelLogin,
-        // Twitch serves this player type without ads: it is the source of the ad-free stream.
-        playerType: bWithoutAds ? "picture-by-picture" : "site",
+        playerType: sPlayerType,
+        platform: sPlatform,
         disableHTTPS: bWithoutHttps,
       },
-      true,
+      // A backup stream is asked for anonymously. Signed in, Twitch stitched an ad into every
+      // backup stream of a preroll (10/12/2026: black picture for the whole break); signed out,
+      // most of them came clean. The main stream keeps the viewer's account, so subscriptions
+      // and Turbo still count there.
+      !bWithoutAds,
       false,
       true,
       `broadcast token ${+bWithoutAds}`
@@ -571,7 +584,11 @@ const m_Twitch = (() => {
         `token=${encodeURIComponent(sToken)}`,
         `sig=${encodeURIComponent(sSignature)}`,
       ];
-      if (!bWithoutAds) {
+      if (bWithoutAds) {
+        // usher is told the same player type as the token; the platform stays web, as the page's
+        // own requests have it (measured working on 10/12/2026 for every backup stream).
+        asParameters.push(`player_type=${encodeURIComponent(sPlayerType)}`);
+      } else {
         asParameters.push(`play_session_id=${createUniqueIdentifier(32)}`);
       }
       const sScheme = bWithoutHttps ? "http" : "https";

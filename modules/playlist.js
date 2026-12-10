@@ -48,6 +48,31 @@ const m_Playlist = (() => {
   const AD_EXPIRY_JITTER = 1e3;
   const AD_FUTURE_HORIZON = 6e4;
 
+  /*
+    Les flux de secours, dans l'ordre d'essai. Twitch coud maintenant aussi des publicites dans
+    certains d'entre eux, et ce n'est pas toujours le meme : mesure le 10/12/2026 sur un preroll,
+    picture-by-picture et embed en portaient (segments nommes « Amazon|... »), alors que site sur
+    ps4 ou android, popout et autoplay sur android n'en portaient pas. On prend donc le premier
+    qui n'en a pas, et on garde celui qui a marche en tete pour la coupure suivante.
+
+    site@ps4 passe d'abord parce que c'est la pleine qualite et qu'il est propre aux prerolls
+    (mesures de vaft, TwitchAdSolutions) ; autoplay et picture-by-picture ne vont pas au-dela du
+    360p, ils passent apres les flux en pleine qualite.
+  */
+  const BACKUP_STREAMS = Object.freeze([
+    Object.freeze({ sPlayerType: "site", sPlatform: "ps4" }),
+    Object.freeze({ sPlayerType: "site", sPlatform: "android" }),
+    Object.freeze({ sPlayerType: "popout", sPlatform: "web" }),
+    Object.freeze({ sPlayerType: "autoplay", sPlatform: "android" }),
+    Object.freeze({ sPlayerType: "picture-by-picture", sPlatform: "web" }),
+    Object.freeze({ sPlayerType: "embed", sPlatform: "web" }),
+  ]);
+  // Quand tous les flux de secours ont des publicites, on ne les redemande pas en boucle : une
+  // session neuve n'est propre qu'une fois la fenetre publicitaire de Twitch passee.
+  const BACKUP_ROUND_PAUSE = 15e3;
+  // Le flux de secours a essayer en premier. Il survit d'une coupure a l'autre.
+  let _iBackup = 0;
+
   // Bornes de vraisemblance de l'heure annoncee par le serveur : 2018 et 2028.
   const MIN_SERVER_TIME = 1531267200;
   const MAX_SERVER_TIME = 1846886400;
@@ -170,7 +195,8 @@ const m_Playlist = (() => {
             m_Twitch.GetAbsoluteVariantListUrl(
               oPromiseCancellation,
               false,
-              this._bNoAds
+              this._bNoAds,
+              this._bNoAds ? BACKUP_STREAMS[_iBackup] : null
             )
           )
           .then((sResult) => {
@@ -445,18 +471,26 @@ const m_Playlist = (() => {
   /*
     Le flux de secours : la meme chaine demandee sous un autre pretexte, sans les coutures.
 
-    Cette sous-classe porte encore la forme d'une enquete plutot que celle d'un correctif arrete.
-    Deux choses y sont a decider, pas a deduire du code :
-      - elle efface `bAd` sur tous les segments recus, parce que Twitch a commence a marquer aussi
-        le flux de secours et que la mise en file refusait alors tout ce qui en venait. C'est un
-        contournement du contournement, et il rendra la main le jour ou le marquage changera ;
-      - son echec ecrit dans la console du navigateur en plus du journal, ce qui n'a sa place nulle
-        part ailleurs dans le lecteur.
-    Le comportement est garde tel quel ; ces deux points sont a trancher a part.
+    Ses segments de publicite gardent leur marque `bAd`, et la mise en file les ecarte comme ceux
+    du flux principal. Il les effacait autrefois, parce que Twitch « marquait aussi le flux de
+    secours » : c'etaient de vraies publicites, et c'est ce qui les faisait passer a l'ecran.
+
+    Une liste qui se termine par une publicite veut dire que ce flux-ci en porte une aussi : on
+    l'abandonne sans rien mettre en file, et on passe au suivant de BACKUP_STREAMS. Un flux qui
+    echoue -- jeton refuse, chaine reservee, liste introuvable -- fait de meme. Apres un tour
+    complet sans flux propre, on attend BACKUP_ROUND_PAUSE avant de recommencer : l'image reste
+    figee plutot que de montrer la publicite.
   */
   class ListUpdatesWithoutAds extends ListUpdates {
     constructor() {
       super(true);
+      // Les flux essayes depuis le debut de cette coupure.
+      this._kTried = 0;
+    }
+
+    start() {
+      this._kTried = 0;
+      super.start();
     }
 
     stop() {
@@ -467,8 +501,8 @@ const m_Playlist = (() => {
     }
 
     _segmentListUpdated(bShortenedInterval) {
-      for (const oSegment of this.oSegmentList.moSegments) {
-        oSegment.bAd = false;
+      if (thisListEndsWithAd(this.oSegmentList)) {
+        return this._nextBackup("carries ads");
       }
       bShortenedInterval =
         QueueSegments(
@@ -483,12 +517,32 @@ const m_Playlist = (() => {
     }
 
     _listNotUpdated(oPromiseCancellation, sReason) {
-      console.error(`CRITICAL FAILURE: Backup stream rejected! Reason: ${sReason}`);
       m_Log.Oops(`[Playlist] List 1 not updated. ${sReason}`);
-      // Pas de reprise : le flux principal tourne toujours, et la lecture reprendra par lui des
-      // que la coupure sera finie.
-      this.stop();
+      // Le flux principal tourne toujours, et la lecture reprendra par lui des que la coupure
+      // sera finie ; d'ici la, on tente le flux de secours suivant.
+      this._update(oPromiseCancellation, this._nextBackup(`failed (${sReason})`));
     }
+
+    /*
+      Passe au flux de secours suivant et rend le delai avant de l'interroger. La liste des
+      variantes est oubliee : le tour suivant redemandera un jeton, pour le nouveau flux.
+    */
+    _nextBackup(sWhy) {
+      const sFrom = backupName(BACKUP_STREAMS[_iBackup]);
+      _iBackup = (_iBackup + 1) % BACKUP_STREAMS.length;
+      this._kTried++;
+      this.clear();
+      const bRoundDone = this._kTried % BACKUP_STREAMS.length === 0;
+      m_Log.Wow(
+        `[AdBlock] Backup stream ${sFrom} ${sWhy}, next ${backupName(BACKUP_STREAMS[_iBackup])}` +
+          (bRoundDone ? ` in ${BACKUP_ROUND_PAUSE}ms: every backup stream tried` : "")
+      );
+      return bRoundDone ? BACKUP_ROUND_PAUSE : MIN_LIST_UPDATE_INTERVAL;
+    }
+  }
+
+  function backupName({ sPlayerType, sPlatform }) {
+    return `${sPlayerType}@${sPlatform}`;
   }
 
   const _oListsWithAds = new ListUpdatesWithAds();
