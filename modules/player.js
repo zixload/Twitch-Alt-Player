@@ -23,6 +23,8 @@
 */
 const m_Player = (() => {
   // Au-dela de dix secondes de video vue en trop, on la retire du tampon.
+  // Ce qui reste de video deja vue quand le navigateur refuse un ajout faute de place (secondes).
+  const QUOTA_REPLAY_KEPT = 60;
   const VIDEO_REMOVAL_INTERVAL = 10;
   // Sept images a 25 im/s : en dessous, la lecture va s'arreter d'elle-meme.
   const BUFFER_EXHAUSTION = (1 / 25) * 7;
@@ -795,13 +797,58 @@ const m_Player = (() => {
     return AppendSegment(oSegment, oSegment.pData.mbMediaSegment, "mediasegment");
   }
 
+  /*
+    Firefox (et donc Zen) refuse d'ajouter un segment quand le SourceBuffer depasse son quota,
+    environ 150 Mo, soit 2 min 30 de 1080p60, au lieu de faire de la place lui-meme comme Chrome.
+    En mode automatique rien n'est retire ici : la video deja vue s'accumule, surtout en pause, et
+    le lecteur s'arretait (QuotaExceededError dans appendBuffer). On retire alors le vu en gardant
+    QUOTA_REPLAY_KEPT secondes, puis on reessaie une fois.
+  */
   function AppendSegment(oSegment, mbAppend, sAppend) {
     WatchForErrors();
     return new Promise((fResolve, fReject) => {
       ShowState("Here", `Appending ${sAppend} ${oSegment.nNumber}`);
-      _oMediaSourceBuffer.addEventListener("updateend", Appended);
       let nElapsedTime = -performance.now();
-      _oMediaSourceBuffer.appendBuffer(mbAppend);
+      let bRetried = false;
+      Append();
+      function Append() {
+        _oMediaSourceBuffer.addEventListener("updateend", Appended);
+        try {
+          _oMediaSourceBuffer.appendBuffer(mbAppend);
+        } catch (pException) {
+          _oMediaSourceBuffer.removeEventListener("updateend", Appended);
+          if (pException?.name !== "QuotaExceededError" || bRetried || !MakeRoom()) {
+            throw pException;
+          }
+          bRetried = true;
+        }
+      }
+      function MakeRoom() {
+        const oBuffered = _oMediaSourceBuffer.buffered;
+        const nRemoveUntil = _oMediaElement.currentTime - QUOTA_REPLAY_KEPT;
+        if (oBuffered.length === 0 || nRemoveUntil <= oBuffered.start(0) + 1) {
+          return false;
+        }
+        ShowState(
+          "Oops",
+          `Buffer full: removing watched video until ${m_Log.F3(nRemoveUntil)}s before appending ${sAppend} ${oSegment.nNumber}`
+        );
+        _oMediaSourceBuffer.addEventListener("updateend", RoomMade);
+        _oMediaSourceBuffer.remove(0, nRemoveUntil);
+        return true;
+      }
+      function RoomMade() {
+        try {
+          if (_oMediaSourceBuffer === null) {
+            fReject(PromiseCancellation.REASON);
+            return;
+          }
+          _oMediaSourceBuffer.removeEventListener("updateend", RoomMade);
+          Append();
+        } catch (pException) {
+          fReject(pException);
+        }
+      }
       function Appended() {
         try {
           if (_oMediaSourceBuffer === null) {
